@@ -103,6 +103,19 @@ it('an_rfc9421_replay_answers_as_a_duplicate', function (): void {
     expect(InboundDelivery::query()->count())->toBe(1);
 });
 
+it('reads a padded id_header option as the scheme does when a replay is stored', function (string $idHeader): void {
+    $endpoint = rfc9421Endpoint(options: ['id_header' => $idHeader]);
+    $signed = SignedWebhookRequest::for($endpoint)->keyId('partner')->toRequest();
+    $server = ['CONTENT_TYPE' => 'application/json'];
+
+    foreach ($signed->headers as $name => $value) {
+        $server[strtoupper(str_replace('-', '_', $name)) === 'CONTENT_TYPE' ? 'CONTENT_TYPE' : 'HTTP_'.strtoupper(str_replace('-', '_', $name))] = $value;
+    }
+
+    $this->call('POST', $signed->uri, [], [], [], $server, $signed->body)->assertStatus(202);
+    $this->call('POST', $signed->uri, [], [], [], $server, $signed->body)->assertStatus(200)->assertJson(['status' => 'duplicate']);
+})->with([' Webhook-Id ', ' ']);
+
 it('an_rfc9421_replay_of_an_unstored_request_is_refused', function (): void {
     $endpoint = rfc9421Endpoint();
     $signed = SignedWebhookRequest::for($endpoint)->keyId('partner')->body('not json')->toRequest();

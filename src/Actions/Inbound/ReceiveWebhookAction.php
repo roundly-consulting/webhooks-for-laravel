@@ -309,9 +309,11 @@ final readonly class ReceiveWebhookAction
     private function replayOfStored(InboundEndpoint $endpoint, Request $request): bool
     {
         $options = $endpoint->scheme_options ?? [];
-        $header = $options['id_header'] ?? Rfc9421Scheme::DEFAULT_ID_HEADER;
+        // As the scheme reads it: trimmed, and blank means the default.
+        $header = is_string($options['id_header'] ?? null) ? trim($options['id_header']) : '';
+        $header = $header === '' ? Rfc9421Scheme::DEFAULT_ID_HEADER : $header;
         $keys = array_filter([
-            self::normalised(is_string($header) ? $request->headers->get($header) : null),
+            self::normalised($request->headers->get($header)),
             self::normalised(self::headerKey($request)),
             ...array_map(static fn (string $nonce): ?string => self::normalised('nonce:'.$nonce), self::nonces($request)),
         ]);
