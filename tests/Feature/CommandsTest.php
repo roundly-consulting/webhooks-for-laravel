@@ -192,7 +192,7 @@ it('never prunes a body that was redelivered meanwhile', function (): void {
     $flipped = false;
     // A redelivery starts between the prune reading a page of ids and clearing it.
     DB::listen(function ($query) use (&$flipped, $redelivered): void {
-        if (! $flipped && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'webhook_outbound_deliveries') && str_contains($query->sql, '"body" is not null')) {
+        if (! $flipped && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'webhook_outbound_deliveries') && preg_match('/.body.\s+is not null/i', $query->sql) === 1) {
             $flipped = true;
             DB::table('webhook_outbound_deliveries')->where('id', $redelivered->getKey())->update(['status' => OutboundStatus::Pending->value]);
         }
