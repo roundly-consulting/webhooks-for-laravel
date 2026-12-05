@@ -158,6 +158,7 @@ it('matches the default scheme verdicts contract fixture', function (): void {
         'missing id' => $headers(['webhook-id' => null]),
         'letters in the timestamp' => $headers(['webhook-timestamp' => '17941392OO']),
         'thirteen digit timestamp' => $headers(['webhook-timestamp' => '1794139200000']),
+        'twelve digit timestamp past year 9999' => $headers(['webhook-timestamp' => '999999999999']),
         'signed timestamp past the tolerance' => $headers(['webhook-timestamp' => (string) ($now - 301), 'webhook-signature' => $sign(V3_SECRET, (string) ($now - 301))]),
         'signed timestamp at the tolerance' => $headers(['webhook-timestamp' => (string) ($now - 300), 'webhook-signature' => $sign(V3_SECRET, (string) ($now - 300))]),
         'signed timestamp ahead within the tolerance' => $headers(['webhook-timestamp' => (string) ($now + 300), 'webhook-signature' => $sign(V3_SECRET, (string) ($now + 300))]),
