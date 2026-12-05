@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
@@ -182,3 +183,24 @@ function webhookSchedule(): array
         array_filter(app(Schedule::class)->events(), static fn ($event): bool => str_contains((string) $event->command, 'webhooks:')),
     ));
 }
+
+it('never prunes a body that was redelivered meanwhile', function (): void {
+    $endpoint = outboundEndpoint();
+    $old = CarbonImmutable::now()->subDays(40);
+    $redelivered = OutboundDelivery::factory()->status(OutboundStatus::Succeeded)->create(['endpoint_id' => $endpoint->getKey(), 'created_at' => $old]);
+    OutboundDelivery::factory()->status(OutboundStatus::Succeeded)->create(['endpoint_id' => $endpoint->getKey(), 'created_at' => $old]);
+    $flipped = false;
+    // A redelivery starts between the prune reading a page of ids and clearing it.
+    DB::listen(function ($query) use (&$flipped, $redelivered): void {
+        if (! $flipped && str_starts_with(strtolower($query->sql), 'select') && str_contains($query->sql, 'webhook_outbound_deliveries') && str_contains($query->sql, '"body" is not null')) {
+            $flipped = true;
+            DB::table('webhook_outbound_deliveries')->where('id', $redelivered->getKey())->update(['status' => OutboundStatus::Pending->value]);
+        }
+    });
+
+    $result = Webhooks::prune();
+
+    expect($flipped)->toBeTrue()
+        ->and($result->outboundBodies)->toBe(1)
+        ->and($redelivered->refresh()->body)->not->toBeNull();
+});

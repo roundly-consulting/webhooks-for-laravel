@@ -111,7 +111,9 @@ final readonly class PruneAction
         $count = 0;
 
         $query->chunkById(self::CHUNK, static function ($rows) use ($query, $values, &$count): void {
-            $count += $query->getModel()->newQuery()->withoutGlobalScopes()->whereKey($rows->modelKeys())->update($values);
+            // The query's own conditions again: a redelivery or replay that started since the page
+            // was read keeps its body.
+            $count += (clone $query)->whereKey($rows->modelKeys())->update($values);
         });
 
         return $count;
