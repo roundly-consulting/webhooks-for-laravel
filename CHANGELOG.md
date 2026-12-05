@@ -6,6 +6,12 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 
 ## Unreleased
 
+### Fixed
+
+- `webhooks:make-scheme` now prints the registration line with the class name
+  (`extend('name', AcmeScheme::class)`); it printed `AcmeScheme:AcmeScheme` because the
+  translation's `:class` placeholder also matched inside `::class`.
+
 ## 1.0.1 - 2026-11-08
 
 ### Changed

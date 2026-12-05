@@ -10,7 +10,9 @@ use RoundlyConsulting\Webhooks\Models\InboundDelivery;
 use RoundlyConsulting\Webhooks\Testing\SignedWebhookRequest;
 
 it('make_scheme_writes_into_the_sandbox', function (): void {
-    $this->artisan('webhooks:make-scheme', ['recipe' => 'github', 'name' => 'AcmeGitHubScheme'])->expectsOutputToContain('AcmeGitHubScheme')->assertSuccessful();
+    $this->artisan('webhooks:make-scheme', ['recipe' => 'github', 'name' => 'AcmeGitHubScheme'])
+        ->expectsOutputToContain("extend('name', AcmeGitHubScheme::class)")
+        ->assertSuccessful();
 
     $path = $this->sandbox.'/app/Webhooks/Schemes/AcmeGitHubScheme.php';
 

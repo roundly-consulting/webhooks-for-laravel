@@ -49,7 +49,7 @@ final class MakeSchemeCommand extends Command
         $files->ensureDirectoryExists(dirname($path));
         $files->put($path, str_replace(['{{ namespace }}', '{{ class }}'], [self::rootNamespace().'Webhooks\\Schemes', $class], $stub));
 
-        $this->components->info((string) trans('webhooks::commands.scheme_created', ['path' => $path, 'class' => $class]));
+        $this->components->info((string) trans('webhooks::commands.scheme_created', ['path' => $path, 'scheme' => $class]));
 
         return self::SUCCESS;
     }

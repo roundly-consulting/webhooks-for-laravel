@@ -52,5 +52,5 @@ return [
     'no_endpoints' => 'No endpoints.',
     'invalid_recipe' => 'Give a recipe (github, stripe or blank) and, optionally, a StudlyCase class name.',
     'scheme_exists' => 'The class already exists at :path (use --force to overwrite).',
-    'scheme_created' => ':class written to :path. Register it in a service provider\'s boot(): Webhooks::schemes()->extend(\'name\', :class::class).',
+    'scheme_created' => ':scheme written to :path. Register it in a service provider\'s boot(): Webhooks::schemes()->extend(\'name\', :scheme::class).',
 ];
