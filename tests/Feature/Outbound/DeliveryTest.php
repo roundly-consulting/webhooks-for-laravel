@@ -751,3 +751,45 @@ it('the_sweep_leaves_a_released_job_alone_until_it_is_due_and_late', function ()
     Webhooks::outbound()->dispatchDue();
     expect($delivery->refresh()->dispatch_token)->not->toBe($token);
 });
+
+it('never sends a body pruned after the claim as an empty one', function (): void {
+    Http::fake(['*' => Http::response('ok')]);
+    $delivery = Webhooks::send(outboundEndpoint(), 'invoice.paid', ['n' => 1]);
+    $delivery->forceFill(['body' => null])->save();
+
+    attempt($delivery);
+
+    Http::assertNothingSent();
+    $recorded = OutboundAttempt::query()->sole();
+    expect($recorded->error_code)->toBe(AttemptError::Unexpected)
+        ->and($recorded->error_message)->toBe('PayloadPrunedException')
+        ->and($delivery->status)->toBe(OutboundStatus::Retrying);
+});
+
+it('writes the attempt and the next state together so the sweep can recover a failed write', function (): void {
+    Http::fake(['*' => Http::response('nope', 500)]);
+    $delivery = Webhooks::send(outboundEndpoint(), 'invoice.paid', ['n' => 1]);
+    $refuse = true;
+    OutboundDelivery::saving(function (OutboundDelivery $saving) use (&$refuse): void {
+        if ($refuse && $saving->status === OutboundStatus::Retrying) {
+            throw new RuntimeException('database down');
+        }
+    });
+
+    expect(fn () => attempt($delivery))->toThrow(RuntimeException::class);
+
+    // Nothing half-written: no attempt row, the claim still held for the sweep.
+    $delivery->refresh();
+    expect(OutboundAttempt::query()->count())->toBe(0)
+        ->and($delivery->status)->toBe(OutboundStatus::Sending)
+        ->and($delivery->attempts)->toBe(0)
+        ->and($delivery->claimed_until)->not->toBeNull();
+
+    $refuse = false;
+    CarbonImmutable::setTestNow(CarbonImmutable::now()->addMinutes(10));
+    Webhooks::outbound()->dispatchDue();
+
+    expect(OutboundAttempt::query()->sole()->error_code)->toBe(AttemptError::WorkerLost)
+        ->and($delivery->refresh()->status)->toBe(OutboundStatus::Retrying)
+        ->and($delivery->attempts)->toBe(1);
+});

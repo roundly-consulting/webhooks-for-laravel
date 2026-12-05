@@ -27,9 +27,9 @@ use RoundlyConsulting\Webhooks\Enums\DisableReason;
 use RoundlyConsulting\Webhooks\Enums\OutboundStatus;
 use RoundlyConsulting\Webhooks\Events\DeliveryFailed;
 use RoundlyConsulting\Webhooks\Events\DeliverySucceeded;
+use RoundlyConsulting\Webhooks\Exceptions\PayloadPrunedException;
 use RoundlyConsulting\Webhooks\Exceptions\SigningUnavailableException;
 use RoundlyConsulting\Webhooks\Exceptions\UnknownSchemeException;
-use RoundlyConsulting\Webhooks\Models\OutboundAttempt;
 use RoundlyConsulting\Webhooks\Models\OutboundDelivery;
 use RoundlyConsulting\Webhooks\Models\OutboundEndpoint;
 use RoundlyConsulting\Webhooks\Schemes\DefaultScheme;
@@ -201,7 +201,9 @@ final readonly class AttemptDeliveryAction
             ->adaptive()
             ->maxWait(WebhooksConfig::maxDelay() * 1000);
 
-        $body = $delivery->body ?? '';
+        // Never `''` signed in place of the stored body: one pruned since the claim fails the
+        // attempt as unexpected, and nothing is sent.
+        $body = $delivery->body ?? throw PayloadPrunedException::make();
         $request = $this->http->rateLimit($limit)
             ->connectTimeout(WebhooksConfig::connectTimeout())
             ->timeout(WebhooksConfig::totalTimeout())
@@ -270,9 +272,20 @@ final readonly class AttemptDeliveryAction
         );
     }
 
+    /**
+     * The attempt and the delivery's next state are written in one transaction: a failure between
+     * the two writes leaves neither, so the claim expires and the sweep recovers the row
+     * (`worker_lost`) under a free attempt number.
+     */
     private function record(OutboundDelivery $delivery, OutboundEndpoint $endpoint, CarbonImmutable $started, AttemptOutcome $outcome): void
     {
         $number = $delivery->attempts + 1;
+        $now = Clock::now();
+        $succeeded = $outcome->succeeded();
+        $gone = ! $succeeded && $outcome->status === 410 && WebhooksConfig::disableOnGone();
+        $final = ! $succeeded && ($gone || $outcome->terminal || $number >= $delivery->max_attempts);
+        $delay = $succeeded || $final ? null : $this->backoff->delay($number, $outcome->retryAfter);
+        $next = $delay === null ? null : $now->addSeconds($delay);
         $class = ModelSeams::outboundAttempt();
 
         $attempt = new $class;
@@ -290,7 +303,8 @@ final readonly class AttemptDeliveryAction
             'remote_address' => $outcome->remoteAddress,
             'error_code' => $outcome->error,
             'error_message' => $outcome->errorMessage,
-        ])->save();
+            'next_attempt_at' => $next,
+        ]);
 
         $delivery->forceFill([
             'attempts' => $number,
@@ -300,71 +314,44 @@ final readonly class AttemptDeliveryAction
             'last_error_code' => $outcome->error,
             'last_error_message' => $outcome->errorMessage,
             'claimed_until' => null,
+            'status' => $succeeded ? OutboundStatus::Succeeded : ($final ? OutboundStatus::Failed : OutboundStatus::Retrying),
+            'next_attempt_at' => $next,
+            'dispatch_token' => null,
+            ...($succeeded ? ['succeeded_at' => $now] : []),
+            ...($final ? ['failed_at' => $now] : []),
         ]);
 
-        if ($outcome->succeeded()) {
-            $this->succeed($delivery, $endpoint, $attempt);
+        $delivery->getConnection()->transaction(static function () use ($attempt, $delivery): void {
+            $attempt->save();
+            $delivery->save();
+        });
+
+        if ($succeeded) {
+            ModelSeams::outboundEndpoint()::query()->whereKey($endpoint->getKey())->update([
+                'consecutive_failures' => 0,
+                'last_success_at' => Clock::format($now),
+            ]);
+            $this->events->dispatch(new DeliverySucceeded($delivery, $attempt));
 
             return;
         }
 
-        if ($outcome->status === 410 && WebhooksConfig::disableOnGone()) {
-            $this->fail($delivery, $attempt);
-            $this->disable->execute($endpoint, DisableReason::Gone);
+        if ($final) {
+            $this->events->dispatch(new DeliveryFailed($delivery, $attempt, true, null));
 
-            return;
-        }
-
-        if ($outcome->terminal || $number >= $delivery->max_attempts) {
-            $this->fail($delivery, $attempt);
-
-            // A fault on this side of the wire (no way to sign, an unexpected exception) says
-            // nothing about the receiver's endpoint.
-            if ($outcome->error !== AttemptError::Unexpected && $outcome->error !== AttemptError::Signing) {
+            if ($gone) {
+                $this->disable->execute($endpoint, DisableReason::Gone);
+            } elseif ($outcome->error !== AttemptError::Unexpected && $outcome->error !== AttemptError::Signing) {
+                // A fault on this side of the wire (no way to sign, an unexpected exception) says
+                // nothing about the receiver's endpoint.
                 $this->failures->execute($endpoint);
             }
 
             return;
         }
 
-        $delay = $this->backoff->delay($number, $outcome->retryAfter);
-        $next = Clock::now()->addSeconds($delay);
-
-        $attempt->forceFill(['next_attempt_at' => $next])->save();
-        $delivery->forceFill(['status' => OutboundStatus::Retrying, 'next_attempt_at' => $next, 'dispatch_token' => null])->save();
         $this->events->dispatch(new DeliveryFailed($delivery, $attempt, false, $next));
-        $this->retry->execute($delivery, $delay);
-    }
-
-    private function succeed(OutboundDelivery $delivery, OutboundEndpoint $endpoint, OutboundAttempt $attempt): void
-    {
-        $now = Clock::now();
-
-        $delivery->forceFill([
-            'status' => OutboundStatus::Succeeded,
-            'succeeded_at' => $now,
-            'next_attempt_at' => null,
-            'dispatch_token' => null,
-        ])->save();
-
-        ModelSeams::outboundEndpoint()::query()->whereKey($endpoint->getKey())->update([
-            'consecutive_failures' => 0,
-            'last_success_at' => Clock::format($now),
-        ]);
-
-        $this->events->dispatch(new DeliverySucceeded($delivery, $attempt));
-    }
-
-    private function fail(OutboundDelivery $delivery, OutboundAttempt $attempt): void
-    {
-        $delivery->forceFill([
-            'status' => OutboundStatus::Failed,
-            'failed_at' => Clock::now(),
-            'next_attempt_at' => null,
-            'dispatch_token' => null,
-        ])->save();
-
-        $this->events->dispatch(new DeliveryFailed($delivery, $attempt, true, null));
+        $this->retry->execute($delivery, (int) $delay);
     }
 
     /**

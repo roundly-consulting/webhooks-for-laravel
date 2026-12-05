@@ -15,6 +15,10 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
   resent RFC 9421 request whose delivery is stored answers 200 duplicate, not 401 `replayed`.
 - Retention re-checks the status when it clears a page of bodies or payloads, so a redelivery
   or replay that started meanwhile keeps it.
+- Outbound: a body pruned after the claim is never sent as a signed empty body; the attempt is
+  recorded `unexpected` (`PayloadPrunedException`).
+- Outbound: an attempt and the delivery's next state are saved in one transaction, so a failed
+  save no longer leaves an attempt number the sweep's `worker_lost` record collides with.
 
 ## 1.0.1 - 2026-11-08
 
