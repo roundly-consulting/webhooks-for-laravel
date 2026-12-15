@@ -8,6 +8,7 @@ use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use RoundlyConsulting\Webhooks\DataTransferObjects\RedeliveryResult;
 use RoundlyConsulting\Webhooks\Enums\OutboundStatus;
+use RoundlyConsulting\Webhooks\Exceptions\DeliveryInProgressException;
 use RoundlyConsulting\Webhooks\Exceptions\EndpointNotAcceptingException;
 use RoundlyConsulting\Webhooks\Models\OutboundDelivery;
 use RoundlyConsulting\Webhooks\Models\OutboundEndpoint;
@@ -47,8 +48,13 @@ final readonly class RedeliverFailedDeliveriesAction
                 }
 
                 $delivery->setRelation('endpoint', $endpoint);
-                $this->redeliver->execute($delivery);
-                $queued++;
+
+                try {
+                    $this->redeliver->execute($delivery);
+                    $queued++;
+                } catch (DeliveryInProgressException) {
+                    // Another redelivery took the row since this page was read.
+                }
             }
         });
 

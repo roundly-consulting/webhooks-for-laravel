@@ -7,10 +7,12 @@ namespace RoundlyConsulting\Webhooks\Actions\Outbound;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\UniqueConstraintViolationException;
 use RoundlyConsulting\Webhooks\Enums\AttemptError;
 use RoundlyConsulting\Webhooks\Enums\InboundStatus;
 use RoundlyConsulting\Webhooks\Enums\OutboundStatus;
 use RoundlyConsulting\Webhooks\Events\DeliveryFailed;
+use RoundlyConsulting\Webhooks\Models\OutboundAttempt;
 use RoundlyConsulting\Webhooks\Models\OutboundDelivery;
 use RoundlyConsulting\Webhooks\Models\OutboundEndpoint;
 use RoundlyConsulting\Webhooks\Support\Clock;
@@ -110,42 +112,82 @@ final readonly class DispatchDueDeliveriesAction
             ->where('claimed_until', '<', Clock::format($now))
             ->chunkById(self::CHUNK, function ($deliveries) use ($now): void {
                 foreach ($deliveries as $delivery) {
-                    $number = $delivery->attempts + 1;
-                    $class = ModelSeams::outboundAttempt();
-                    $attempt = new $class;
-
-                    $attempt->forceFill([
-                        'delivery_id' => $delivery->getKey(),
-                        'series' => $delivery->series,
-                        'number' => $number,
-                        'manual' => $delivery->series > 1,
-                        'started_at' => $delivery->claimed_until ?? $now,
-                        'error_code' => AttemptError::WorkerLost,
-                        'error_message' => AttemptError::WorkerLost->value,
-                    ])->save();
-
-                    $final = $number >= $delivery->max_attempts;
-
-                    $delivery->forceFill([
-                        'attempts' => $number,
-                        'status' => $final ? OutboundStatus::Failed : OutboundStatus::Retrying,
-                        'failed_at' => $final ? $now : null,
-                        'last_error_code' => AttemptError::WorkerLost,
-                        'last_error_message' => AttemptError::WorkerLost->value,
-                        'claimed_until' => null,
-                        'dispatch_token' => null,
-                        'next_attempt_at' => $final ? null : $now,
-                    ])->save();
-
-                    // A lost last attempt ends the delivery like any other final failure.
-                    $this->events->dispatch(new DeliveryFailed($delivery, $attempt, $final, $final ? null : $now));
-                    $endpoint = $delivery->endpoint;
-
-                    if ($final && $endpoint instanceof OutboundEndpoint) {
-                        $this->failures->execute($endpoint);
+                    try {
+                        $this->recover($delivery, $now);
+                    } catch (UniqueConstraintViolationException $exception) {
+                        // Its worker (or a parallel sweep) recorded that attempt number first: the
+                        // row is left to it, and the rest of the sweep still runs.
+                        report($exception);
                     }
                 }
             });
+    }
+
+    /**
+     * Claims one lost row (only as it was read: still `sending`, its claim expired, the same
+     * series, attempt count and dispatch token) and records its `worker_lost` attempt, both in
+     * one transaction. A row something else moved on is skipped.
+     */
+    private function recover(OutboundDelivery $delivery, CarbonImmutable $now): void
+    {
+        $number = $delivery->attempts + 1;
+        $final = $number >= $delivery->max_attempts;
+
+        $attempt = $delivery->getConnection()->transaction(function () use ($delivery, $number, $final, $now): ?OutboundAttempt {
+            $claimed = ModelSeams::outboundDelivery()::query()
+                ->whereKey($delivery->getKey())
+                ->where('status', OutboundStatus::Sending->value)
+                ->where('claimed_until', '<', Clock::format($now))
+                ->where('series', $delivery->series)
+                ->where('attempts', $delivery->attempts)
+                ->when(
+                    $delivery->dispatch_token === null,
+                    fn (Builder $query) => $query->whereNull('dispatch_token'),
+                    fn (Builder $query) => $query->where('dispatch_token', $delivery->dispatch_token),
+                )
+                ->update([
+                    'attempts' => $number,
+                    'status' => ($final ? OutboundStatus::Failed : OutboundStatus::Retrying)->value,
+                    'failed_at' => $final ? Clock::format($now) : null,
+                    'last_error_code' => AttemptError::WorkerLost->value,
+                    'last_error_message' => AttemptError::WorkerLost->value,
+                    'claimed_until' => null,
+                    'dispatch_token' => null,
+                    'next_attempt_at' => $final ? null : Clock::format($now),
+                ]);
+
+            if ($claimed !== 1) {
+                return null;
+            }
+
+            $class = ModelSeams::outboundAttempt();
+            $attempt = new $class;
+
+            $attempt->forceFill([
+                'delivery_id' => $delivery->getKey(),
+                'series' => $delivery->series,
+                'number' => $number,
+                'manual' => $delivery->series > 1,
+                'started_at' => $delivery->claimed_until ?? $now,
+                'error_code' => AttemptError::WorkerLost,
+                'error_message' => AttemptError::WorkerLost->value,
+            ])->save();
+
+            return $attempt;
+        });
+
+        if (! $attempt instanceof OutboundAttempt) {
+            return;
+        }
+
+        $delivery->refresh();
+        // A lost last attempt ends the delivery like any other final failure.
+        $this->events->dispatch(new DeliveryFailed($delivery, $attempt, $final, $final ? null : $now));
+        $endpoint = $delivery->endpoint;
+
+        if ($final && $endpoint instanceof OutboundEndpoint) {
+            $this->failures->execute($endpoint);
+        }
     }
 
     private function requeueInbound(): int

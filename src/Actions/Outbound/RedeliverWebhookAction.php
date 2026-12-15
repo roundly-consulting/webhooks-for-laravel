@@ -10,6 +10,7 @@ use RoundlyConsulting\Webhooks\Exceptions\EndpointNotAcceptingException;
 use RoundlyConsulting\Webhooks\Exceptions\PayloadPrunedException;
 use RoundlyConsulting\Webhooks\Models\OutboundDelivery;
 use RoundlyConsulting\Webhooks\Models\OutboundEndpoint;
+use RoundlyConsulting\Webhooks\Support\ModelSeams;
 use RoundlyConsulting\Webhooks\Support\Queues;
 use RoundlyConsulting\Webhooks\Support\WebhooksConfig;
 
@@ -29,17 +30,28 @@ final readonly class RedeliverWebhookAction
     {
         self::assertRedeliverable($delivery);
 
-        $delivery->forceFill([
-            'status' => OutboundStatus::Pending,
-            'series' => $delivery->series + 1,
-            'attempts' => 0,
-            'max_attempts' => WebhooksConfig::maxAttempts(),
-            'next_attempt_at' => null,
-            'claimed_until' => null,
-            'succeeded_at' => null,
-            'failed_at' => null,
-        ])->save();
+        // Only the row as the caller saw it: a stale copy (or a racing redelivery) that the row
+        // has moved on from would reset a series another job is recording into.
+        $reset = ModelSeams::outboundDelivery()::query()
+            ->whereKey($delivery->getKey())
+            ->where('series', $delivery->series)
+            ->whereIn('status', [OutboundStatus::Succeeded->value, OutboundStatus::Failed->value, OutboundStatus::Cancelled->value])
+            ->update([
+                'status' => OutboundStatus::Pending->value,
+                'series' => $delivery->series + 1,
+                'attempts' => 0,
+                'max_attempts' => WebhooksConfig::maxAttempts(),
+                'next_attempt_at' => null,
+                'claimed_until' => null,
+                'succeeded_at' => null,
+                'failed_at' => null,
+            ]);
 
+        if ($reset !== 1) {
+            throw DeliveryInProgressException::make();
+        }
+
+        $delivery->refresh();
         $this->queues->outbound($delivery);
 
         return $delivery;

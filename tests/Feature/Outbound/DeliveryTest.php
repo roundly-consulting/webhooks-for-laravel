@@ -793,3 +793,41 @@ it('writes the attempt and the next state together so the sweep can recover a fa
         ->and($delivery->refresh()->status)->toBe(OutboundStatus::Retrying)
         ->and($delivery->attempts)->toBe(1);
 });
+
+it('a lost attempt whose number is taken does not stop the sweep', function (): void {
+    $endpoint = outboundEndpoint();
+    // A real token fills the `char(26)` column (PostgreSQL pads a shorter one).
+    $token = str_repeat('a', 26);
+    $stuck = OutboundDelivery::factory()->status(OutboundStatus::Sending)->create([
+        'endpoint_id' => $endpoint->getKey(), 'attempts' => 0, 'series' => 1,
+        'claimed_until' => CarbonImmutable::now()->subMinute(), 'dispatch_token' => $token,
+    ]);
+    // Attempt (1, 1) is already recorded: its worker raced the sweep.
+    OutboundAttempt::factory()->create(['delivery_id' => $stuck->getKey(), 'series' => 1, 'number' => 1]);
+    $due = OutboundDelivery::factory()->status(OutboundStatus::Retrying)->create([
+        'endpoint_id' => $endpoint->getKey(), 'next_attempt_at' => CarbonImmutable::now()->subMinute(), 'dispatch_token' => null,
+    ]);
+
+    expect(Webhooks::outbound()->dispatchDue())->toBe(1)
+        ->and($due->refresh()->dispatch_token)->not->toBeNull()
+        // The conflicting row is left as it was: no half-written recovery.
+        ->and($stuck->refresh()->status)->toBe(OutboundStatus::Sending)
+        ->and($stuck->attempts)->toBe(0)
+        ->and($stuck->dispatch_token)->toBe($token);
+    Queue::assertPushed(DeliverWebhook::class, 1);
+});
+
+it('refuses a redelivery from a stale copy', function (): void {
+    Http::fake(['*' => Http::response('ok')]);
+    $delivery = attempt(Webhooks::send(outboundEndpoint(), 'invoice.paid', ['n' => 1]));
+    $stale = OutboundDelivery::query()->findOrFail($delivery->getKey());
+
+    Webhooks::outbound()->redeliver($delivery);
+    // Its job recorded attempt 1 of the new series.
+    $delivery->forceFill(['attempts' => 1, 'status' => OutboundStatus::Succeeded])->save();
+
+    expect(fn () => Webhooks::outbound()->redeliver($stale))->toThrow(DeliveryInProgressException::class)
+        ->and($delivery->refresh()->series)->toBe(2)
+        ->and($delivery->attempts)->toBe(1)
+        ->and($delivery->status)->toBe(OutboundStatus::Succeeded);
+});
