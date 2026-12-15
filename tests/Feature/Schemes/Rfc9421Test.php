@@ -336,19 +336,19 @@ function resendRfc9421(SignedRequestData $signed): TestResponse
     return test()->call('POST', $signed->uri, [], [], [], $server, $signed->body);
 }
 
-it('accepts the unchanged resend of an RFC 9421 delivery refused with 400 after verification', function (): void {
+it('stores an RFC 9421 delivery under its nonce while Idempotency-Key is not accepted, and its resend is a duplicate', function (): void {
     $endpoint = rfc9421Endpoint(options: ['id_header' => 'x-none']);
     config()->set('webhooks.inbound.accept_idempotency_header', false);
     $signed = SignedWebhookRequest::for($endpoint)->keyId('partner')->idempotencyKey('order-7')->toRequest();
 
-    // Verified, then no usable id (the host does not take Idempotency-Key yet): 400.
-    resendRfc9421($signed)->assertStatus(400)->assertJson(['code' => 'missing_id']);
-
-    // Fixed on this side: the sender's identical retry, nonce and all, is accepted.
-    config()->set('webhooks.inbound.accept_idempotency_header', true);
+    // The host does not take Idempotency-Key yet: the signed nonce is the id.
     resendRfc9421($signed)->assertStatus(202);
 
-    expect(InboundDelivery::query()->sole()->idempotency_key)->toBe('order-7');
+    // Taking it now does not turn the sender's identical retry into a second delivery.
+    config()->set('webhooks.inbound.accept_idempotency_header', true);
+    resendRfc9421($signed)->assertStatus(200);
+
+    expect(InboundDelivery::query()->sole()->idempotency_key)->toStartWith('nonce:');
 });
 
 it('accepts the unchanged resend of an RFC 9421 delivery after a sanitizer 500', function (): void {
@@ -474,4 +474,21 @@ it('keeps the full body guard for an rfc9421 delivery without a nonce', function
     $post('k-2')->assertStatus(200)->assertJson(['status' => 'duplicate']);
 
     expect(InboundDelivery::query()->count())->toBe(1);
+});
+
+it('falls back to the signed nonce when the Idempotency-Key is blank', function (): void {
+    $endpoint = rfc9421Endpoint(options: ['id_header' => 'x-none']);
+
+    SignedWebhookRequest::for($endpoint)->keyId('partner')->idempotencyKey('  ')->send()->assertStatus(202);
+
+    expect(InboundDelivery::query()->sole()->idempotency_key)->toStartWith('nonce:');
+});
+
+it('falls back to the signed nonce when the Idempotency-Key is not accepted', function (): void {
+    config()->set('webhooks.inbound.accept_idempotency_header', false);
+    $endpoint = rfc9421Endpoint(options: ['id_header' => 'x-none']);
+
+    SignedWebhookRequest::for($endpoint)->keyId('partner')->idempotencyKey('abc')->send()->assertStatus(202);
+
+    expect(InboundDelivery::query()->sole()->idempotency_key)->toStartWith('nonce:');
 });

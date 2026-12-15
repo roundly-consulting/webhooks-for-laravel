@@ -63,8 +63,11 @@ final readonly class Rfc9421Scheme implements SignatureScheme
         $id = $request->header($idHeader);
         $signed = in_array($idHeader, array_map(strtolower(...), $verified->components), true);
 
-        if (($id === null || $id === '') && $request->header('idempotency-key') === null && $verified->nonce !== null) {
-            // No id header and no Idempotency-Key: the signed nonce is the delivery id.
+        // An `Idempotency-Key` only stands in for the id when it is accepted and not blank.
+        $idempotencyKey = WebhooksConfig::acceptIdempotencyHeader() && self::usableKey($request->header('idempotency-key'));
+
+        if (($id === null || $id === '') && ! $idempotencyKey && $verified->nonce !== null) {
+            // No id header and no usable Idempotency-Key: the signed nonce is the delivery id.
             [$id, $signed] = ['nonce:'.$verified->nonce, true];
         }
 
@@ -112,5 +115,19 @@ final readonly class Rfc9421Scheme implements SignatureScheme
         $value = $options[$name] ?? null;
 
         return is_string($value) && trim($value) !== '' ? trim($value) : null;
+    }
+
+    /**
+     * Whether an `Idempotency-Key` value (an RFC 9651 string or a bare token) holds a key.
+     */
+    private static function usableKey(?string $value): bool
+    {
+        $value = trim((string) $value);
+
+        if (strlen($value) >= 2 && str_starts_with($value, '"') && str_ends_with($value, '"')) {
+            $value = substr($value, 1, -1);
+        }
+
+        return trim($value) !== '';
     }
 }

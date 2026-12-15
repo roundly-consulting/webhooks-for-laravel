@@ -314,7 +314,8 @@ final readonly class ReceiveWebhookAction
         $header = $header === '' ? Rfc9421Scheme::DEFAULT_ID_HEADER : $header;
         $keys = array_filter([
             self::normalised($request->headers->get($header)),
-            self::normalised(self::headerKey($request)),
+            // As the pipeline reads it: an `Idempotency-Key` counts only when accepted.
+            WebhooksConfig::acceptIdempotencyHeader() ? self::normalised(self::headerKey($request)) : null,
             ...array_map(static fn (string $nonce): ?string => self::normalised('nonce:'.$nonce), self::nonces($request)),
         ]);
 
