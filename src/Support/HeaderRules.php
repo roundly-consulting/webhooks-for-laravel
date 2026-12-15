@@ -7,7 +7,7 @@ namespace RoundlyConsulting\Webhooks\Support;
 use RoundlyConsulting\Webhooks\Exceptions\InvalidEndpointException;
 
 /**
- * Custom outbound headers: RFC 9110 token names, no CR/LF/NUL in values, ≤ 20 headers, ≤ 8 KB.
+ * Custom outbound headers: RFC 9110 token names, no control bytes but tab in values, ≤ 20 headers, ≤ 8 KB.
  * Framing, signature and proxy headers are never settable; `host` and `authorization` only when
  * `webhooks.outbound.headers.allowed_overrides` lists them (`host` only with the SSRF guard off).
  *
@@ -89,7 +89,9 @@ final class HeaderRules
 
         $lower = strtolower($name);
 
-        if (! is_string($value) || preg_match('/[\r\n\x00]/', $value) === 1) {
+        // Any byte the HTTP layer refuses (control bytes but tab, DEL): stored, it would fail every
+        // delivery without ever disabling the endpoint.
+        if (! is_string($value) || preg_match('/[\x00-\x08\x0A-\x1F\x7F]/', $value) === 1) {
             return 'value';
         }
 

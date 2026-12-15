@@ -23,6 +23,7 @@ follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 - A replay updates the row only as the caller read it (same run number and status): a stale copy throws `DeliveryInProgressException` instead of moving the run number back to a finished run and leaving the row `queued` for good.
 - Inbound: an event type a custom scheme returns is cut to the column's 191 characters like the payload's `type`; a longer one failed the insert (500, retried forever) on PostgreSQL and MySQL.
 - RFC 9421: the signed nonce stands in for a missing delivery id unless an `Idempotency-Key` is accepted (`webhooks.inbound.accept_idempotency_header`) and not blank; a blank or ignored header made a signed request a 400 `missing_id`.
+- Custom outbound header values refuse every control byte the HTTP client refuses (all but tab, and DEL), not only CR, LF and NUL: such an endpoint saved, then failed every delivery without ever being disabled.
 
 ## 1.0.1 - 2026-11-08
 

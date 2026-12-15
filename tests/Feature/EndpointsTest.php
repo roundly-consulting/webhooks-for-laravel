@@ -151,6 +151,8 @@ it('header_injection_is_refused', function (array $headers): void {
 })->with([
     'crlf' => [['X-A' => "a\r\nX-Injected: 1"]],
     'nul' => [['X-A' => "a\0b"]],
+    'control byte' => [['X-A' => "a\x01b"]],
+    'del' => [['X-A' => "a\x7Fb"]],
     'bad name' => [['X A' => 'b']],
     'numeric name' => [[0 => 'b']],
     'too many' => [array_combine(array_map(fn (int $i): string => 'x-h'.$i, range(1, 21)), array_fill(0, 21, 'v'))],
