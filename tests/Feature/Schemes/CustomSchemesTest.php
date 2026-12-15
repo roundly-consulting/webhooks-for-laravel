@@ -365,3 +365,18 @@ it('registries_build_from_the_current_container_not_the_one_they_were_made_in', 
         $handlers->forget('billing-sandbox');
     }
 });
+
+it('cuts a scheme event type to the column', function (): void {
+    $secret = 'gh-shared-secret';
+    $endpoint = Webhooks::inbound()->create(scheme: 'github', secret: $secret)->endpoint;
+    $body = '{"action":"opened"}';
+
+    $this->call('POST', $endpoint->url(), [], [], [], [
+        'CONTENT_TYPE' => 'application/json',
+        'HTTP_X_HUB_SIGNATURE_256' => 'sha256='.hash_hmac('sha256', $body, $secret),
+        'HTTP_X_GITHUB_DELIVERY' => 'd-1',
+        'HTTP_X_GITHUB_EVENT' => str_repeat('é', 300),
+    ], $body)->assertStatus(202);
+
+    expect(mb_strlen((string) InboundDelivery::query()->sole()->event_type))->toBe(191);
+});

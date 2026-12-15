@@ -52,7 +52,9 @@ final readonly class AcceptInboundDeliveryAction
             return new AcceptedDelivery($existing->public_id, true);
         }
 
-        $eventType = $verified->eventType ?? (isset($payload['type']) && is_string($payload['type']) ? mb_substr($payload['type'], 0, 191) : null);
+        // A scheme's type (an unsigned header, say) fits the column like the payload's.
+        $eventType = $verified->eventType !== null ? mb_substr($verified->eventType, 0, 191)
+            : (isset($payload['type']) && is_string($payload['type']) ? mb_substr($payload['type'], 0, 191) : null);
         try {
             $sanitized = $this->sanitizer->sanitize($payload, new SanitizeContext(Direction::Inbound, $endpoint, $eventType));
         } catch (Throwable $exception) {
