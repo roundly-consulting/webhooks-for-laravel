@@ -297,3 +297,17 @@ it('a_run_stuck_in_processing_past_its_time_budget_can_be_replayed', function ()
     expect($replayed->runs)->toBe(2)->and($replayed->status)->toBe(InboundStatus::Queued)->and($replayed->queued_at)->not->toBeNull();
     Queue::assertPushed(ProcessInboundDelivery::class, fn (ProcessInboundDelivery $job): bool => $job->replay && $job->run === 2);
 });
+
+it('refuses a replay from a stale copy', function (): void {
+    $endpoint = inboundEndpoint(['handler' => 'billing']);
+    postSigned($endpoint)->assertStatus(202);
+    $delivery = InboundDelivery::query()->sole();
+    $stale = InboundDelivery::query()->sole();
+
+    Webhooks::inbound()->replay($delivery);
+
+    expect(fn () => Webhooks::inbound()->replay($stale))->toThrow(DeliveryInProgressException::class)
+        ->and($delivery->refresh()->runs)->toBe(2)
+        ->and($delivery->status)->toBe(InboundStatus::Processed)
+        ->and(HandledWebhook::query()->count())->toBe(2);
+});

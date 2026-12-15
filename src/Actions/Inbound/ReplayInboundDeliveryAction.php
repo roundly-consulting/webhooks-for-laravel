@@ -9,6 +9,7 @@ use RoundlyConsulting\Webhooks\Exceptions\DeliveryInProgressException;
 use RoundlyConsulting\Webhooks\Exceptions\PayloadPrunedException;
 use RoundlyConsulting\Webhooks\Models\InboundDelivery;
 use RoundlyConsulting\Webhooks\Support\Clock;
+use RoundlyConsulting\Webhooks\Support\ModelSeams;
 use RoundlyConsulting\Webhooks\Support\Queues;
 use RoundlyConsulting\Webhooks\Support\WebhooksConfig;
 use Throwable;
@@ -33,14 +34,32 @@ final readonly class ReplayInboundDeliveryAction
     {
         self::assertReplayable($delivery);
 
-        $before = ['runs' => $delivery->runs, 'status' => $delivery->status, 'queued_at' => $delivery->queued_at];
-        $delivery->forceFill(['runs' => $delivery->runs + 1, 'status' => InboundStatus::Queued, 'queued_at' => Clock::now()])->save();
+        $runs = $delivery->runs;
+        $status = $delivery->status;
+        // Only the row as the caller saw it: from a stale copy, the run number would go back to
+        // one already finished and its job would never run the handler.
+        $replayed = ModelSeams::inboundDelivery()::query()
+            ->whereKey($delivery->getKey())
+            ->where('runs', $runs)
+            ->where('status', $status->value)
+            ->update(['runs' => $runs + 1, 'status' => InboundStatus::Queued->value, 'queued_at' => Clock::format(Clock::now())]);
+
+        if ($replayed !== 1) {
+            throw DeliveryInProgressException::make();
+        }
+
+        $before = ['runs' => $runs, 'status' => $status->value, 'queued_at' => $delivery->queued_at === null ? null : Clock::format($delivery->queued_at)];
+        $delivery->refresh();
 
         try {
             $this->queues->inbound($delivery, replay: true);
         } catch (Throwable $exception) {
             // Never stranded in `queued` with no job behind it.
-            $delivery->forceFill($before)->save();
+            ModelSeams::inboundDelivery()::query()
+                ->whereKey($delivery->getKey())
+                ->where('runs', $runs + 1)
+                ->where('status', InboundStatus::Queued->value)
+                ->update($before);
 
             throw $exception;
         }
