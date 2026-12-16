@@ -484,6 +484,14 @@ it('falls back to the signed nonce when the Idempotency-Key is blank', function 
     expect(InboundDelivery::query()->sole()->idempotency_key)->toStartWith('nonce:');
 });
 
+it('falls back to the signed nonce when the Idempotency-Key is an empty quoted string', function (): void {
+    $endpoint = rfc9421Endpoint(options: ['id_header' => 'x-none']);
+
+    SignedWebhookRequest::for($endpoint)->keyId('partner')->idempotencyKey('" "')->send()->assertStatus(202);
+
+    expect(InboundDelivery::query()->sole()->idempotency_key)->toStartWith('nonce:');
+});
+
 it('falls back to the signed nonce when the Idempotency-Key is not accepted', function (): void {
     config()->set('webhooks.inbound.accept_idempotency_header', false);
     $endpoint = rfc9421Endpoint(options: ['id_header' => 'x-none']);
